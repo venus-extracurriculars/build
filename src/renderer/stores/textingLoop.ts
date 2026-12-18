@@ -219,6 +219,7 @@ const failedTurns = new Map<
     bubbleId: string
     code: string
     held?: ChatClock
+    incomingTurn?: { replyTo: string; direction: string }
   }
 >()
 
@@ -766,7 +767,9 @@ async function sendText(
       imageData
     )
 
-    const reply = runReply(charId, character, conversation, sent, request, 0, invited, held)
+    const incomingTurn = incoming && modIsOn(TEXT_REGENERATION_MOD)
+      ? { replyTo: `incoming-texts:${crypto.randomUUID()}`, direction: trimmed } : undefined
+    const reply = runReply(charId, character, conversation, sent, request, 0, invited, held, incomingTurn)
     owned = inFlight.get(charId)
     await reply
   } finally {
@@ -788,13 +791,16 @@ async function runReply(
   request: Parameters<typeof window.api.llm.completeTexting>[0],
   skip: number,
   invited: Conversation['pendingHangout'] | null,
-  held?: ChatClock
+  held?: ChatClock,
+  incomingTurn?: { replyTo: string; direction: string }
 ): Promise<void> {
-  if (sent && skip === 0 && modIsOn(TEXT_REGENERATION_MOD)) {
+  if ((sent || incomingTurn) && skip === 0 && modIsOn(TEXT_REGENERATION_MOD)) {
     useGameStore.setState(s => ({ bunnyboard: { ...s.bunnyboard, conversations: {
       ...s.bunnyboard.conversations,
-      [charId]: { ...s.bunnyboard.conversations[charId], exTextBase: {
-        replyTo: sent.id, summary: conversation?.summary ?? null, regenerable: !invited
+      [charId]: { ...(s.bunnyboard.conversations[charId] ?? { charId, messages: [], unread: 0, summary: null }), exTextBase: {
+        replyTo: sent?.id ?? incomingTurn!.replyTo, summary: conversation?.summary ?? null,
+        regenerable: incomingTurn ? false : !invited,
+        ...(incomingTurn ? { incomingDirection: incomingTurn.direction } : {})
       } }
     } } }))
   }
@@ -805,7 +811,7 @@ async function runReply(
     released += 1
     const message = chatMessage('contact', text)
     // Keep this boundary even with regeneration off: it may be enabled after a reload.
-    if (!sent) message.exReplyTo = 'incoming-texts:incoming'
+    if (!sent) message.exReplyTo = incomingTurn?.replyTo ?? 'incoming-texts:incoming'
     else if (modIsOn(TEXT_REGENERATION_MOD)) message.exReplyTo = sent.id
     deliver(charId, message)
   })
@@ -870,6 +876,7 @@ async function runReply(
         conversation,
         released,
         invited,
+        incomingTurn,
         bubbleId: bubble.id,
         code: result.error.code,
         ...(held ? { held } : {})
@@ -964,6 +971,16 @@ async function runReply(
     const verdict = await classifyHangout(character, conversation, sent, messages)
     if (!useGameStore.getState().interlude) handleHangout(charId, verdict)
     if (sent && invited) settleAnsweredInvitation(charId, invited.occasionId)
+    // A cancelled/partial incoming turn, or one still attaching a photo, cannot be rewritten.
+    if (incomingTurn && !entry.abandoned && !('sendPhoto' in data && data.sendPhoto === true)) {
+      useGameStore.setState(state => {
+        const chat = state.bunnyboard.conversations[charId]
+        if (chat?.exTextBase?.replyTo !== incomingTurn.replyTo) return state
+        return { bunnyboard: { ...state.bunnyboard, conversations: { ...state.bunnyboard.conversations,
+          [charId]: { ...chat, exTextBase: { ...chat.exTextBase, regenerable: true } }
+        } } }
+      })
+    }
   } finally {
     abortLead()
     if (inFlight.get(charId) === entry) useBunnyboardStore.getState().setReplyStage(charId, null)
@@ -1045,7 +1062,8 @@ export function textRegenerationTarget(charId: string): ReturnType<typeof latest
   // A held answer stays hidden until it opens, so it cannot be replaced before then.
   const hold = game.bunnyboard.conversations[charId]?.heldReply
   if (hold && !hold.opened) return null
-  return latestTextReply(game.bunnyboard.conversations[charId], game.date, game.time)
+  const target = latestTextReply(game.bunnyboard.conversations[charId], game.date, game.time)
+  return target?.incomingDirection !== undefined && !modIsOn(INCOMING_TEXTS) ? null : target
 }
 
 /** Generate privately, check for changed plans, then persist and replace the entire response. */
@@ -1064,6 +1082,7 @@ export async function regenerateTextReply(charId: string, commit: (
   const isCurrent = (): boolean => {
     const live = useGameStore.getState()
     return !entry.abandoned && inFlight.get(charId) === entry && modIsOn(TEXT_REGENERATION_MOD) &&
+      (target.incomingDirection === undefined || modIsOn(INCOMING_TEXTS)) &&
       live.playthroughId === game.playthroughId && live.loads === game.loads && live.date === game.date &&
       live.time === game.time && !sceneActiveOf(live) && !epilogueOf(live) &&
       !live.charInfo[charId]?.flags.blocked && useBunnyboardStore.getState().armedHangout === null &&
@@ -1072,14 +1091,20 @@ export async function regenerateTextReply(charId: string, commit: (
   const check = (): void => { if (!isCurrent()) throw Error('The game or conversation changed. Your original reply was kept.') }
   try {
     const prior = beforeTextReply(target), character = game.characters[charId]
-    const request = buildTextingPrompt(character, game.charInfo[charId], prior, target.sent.text, {
+    const request = buildTextingPrompt(character, game.charInfo[charId], prior, target.sent?.text ?? '', {
       ...textingState(game, charId),
       historyLimit: prior.summary === null ? 160 : undefined
-    }, readerBlockOf(game), undefined, target.sent.outgoingPhoto)
+    }, readerBlockOf(game), target.incomingDirection, target.sent?.outgoingPhoto)
+    if (target.incomingDirection !== undefined) {
+      request.user += '\nRegenerate only the texts in this exchange. Do not attach a photo. Set sendPhoto to false.'
+    }
     const result = await window.api.llm.completeTexting(request, `texting:${charId}`)
     check()
     if (!result.ok) throw Error(result.error.message)
     const replacement = checkedTextReplacement(result.data)
+    if (target.incomingDirection !== undefined && 'sendPhoto' in result.data && result.data.sendPhoto === true) {
+      throw Error('The replacement would attach a photo. Your original reply was kept.')
+    }
     const verdict = await window.api.llm.classifyHangout(buildHangoutClassifierPrompt(
       character.firstName, prior.messages, target.sent,
       replacement.messages.map(text => chatMessage('contact', text)),
@@ -1145,7 +1170,8 @@ export async function retryFailedMessage(charId: string, prompt?: string): Promi
       prompt === undefined ? failed.request : { ...failed.request, user: prompt },
       failed.released,
       failed.invited,
-      failed.held
+      failed.held,
+      failed.incomingTurn
     )
     owned = inFlight.get(charId)
     await reply
