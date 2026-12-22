@@ -5,6 +5,15 @@ replaces every bubble in the latest completed reply in the current day/time slot
 the configured texting model plus the normal hangout classifier, so it incurs AI calls.
 There is no three-message limit: the validated replacement accepts 1–12 messages.
 
+With Incoming Texts also enabled, the same control can replace the latest text-only incoming
+exchange generated with both mods on. It reuses that exchange's original writing direction
+without adding a player message. Each generation has its own group, so consecutive incoming
+exchanges stay separate and a replacement can itself be regenerated after saving and loading.
+The direction is kept in the reply checkpoint, never as dialogue or a conversation summary.
+Older incoming texts without that checkpoint cannot be regenerated. Incoming exchanges carrying
+photos, attachments or message data from another mod, and late-night or deferred messages,
+remain ineligible; a replacement that asks to attach a photo is rejected.
+
 The original remains visible until generation, validation, the plan check, and the autosave
 write succeed. Failure keeps the original. It does not regenerate invitations, blocked
 threads, failed/in-progress turns, earlier time slots, or exchanges already entering a scene

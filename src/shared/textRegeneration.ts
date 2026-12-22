@@ -4,7 +4,10 @@ export const TEXT_REGENERATION_MOD = 'text-regeneration'
 
 export interface ReplyTarget {
   conversation: Conversation
-  sent: ChatMessage
+  sent: ChatMessage | null
+  replyTo: string
+  incomingDirection?: string
+  /** Last preserved message; -1 when an incoming exchange starts an empty thread. */
   index: number
   replies: ChatMessage[]
 }
@@ -15,6 +18,19 @@ export function latestTextReply(
 ): ReplyTarget | null {
   if (!conversation || conversation.pendingHangout) return null
   const messages = conversation.messages
+  const base = conversation.exTextBase
+  if (typeof base?.incomingDirection === 'string' && base.incomingDirection.trim() && base.regenerable !== false) {
+    let start = messages.length
+    while (start > 0 && messages[start - 1].exReplyTo === base.replyTo) start--
+    const replies = messages.slice(start)
+    if (replies.length && replies.every(m => m.sender === 'contact' && !m.invite && !m.error &&
+        !m.late && !m.afterNight && m.date === date && m.time === time &&
+        !m.outgoingPhoto && !('photo' in m) && !Object.keys(m.ex ?? {}).length)) {
+      return { conversation, sent: null, replyTo: base.replyTo, incomingDirection: base.incomingDirection,
+        index: start - 1, replies }
+    }
+    return null
+  }
   let index = messages.length - 1
   while (index >= 0 && messages[index].sender === 'contact' && !messages[index].invite) index--
   const sent = messages[index]
@@ -24,17 +40,16 @@ export function latestTextReply(
   if (replies.some(m => m.exReplyTo && m.exReplyTo !== sent.id)) return null
   // Answering an invitation can have consequences beyond the message list.
   if (messages[index - 1]?.invite) return null
-  const base = conversation.exTextBase
   if (base?.replyTo === sent.id && base.regenerable === false) return null
-  return { conversation, sent, index, replies }
+  return { conversation, sent, replyTo: sent.id, index, replies }
 }
 
 /** A summary after the rejected reply must never be fed back into its replacement. */
 export function beforeTextReply(target: ReplyTarget): Conversation {
   const base = target.conversation.exTextBase
-  const summary = base?.replyTo === target.sent.id && typeof base.summary === 'string'
+  const summary = base?.replyTo === target.replyTo && typeof base.summary === 'string'
     ? base.summary : null
-  return { ...target.conversation, messages: target.conversation.messages.slice(0, target.index), summary }
+  return { ...target.conversation, messages: target.conversation.messages.slice(0, target.index + (target.sent ? 0 : 1)), summary }
 }
 
 /** Ignore read receipts, but fence every story-bearing change to this thread. */
@@ -52,15 +67,15 @@ export function checkedTextReplacement(value: TextingResponse): { messages: stri
   return { messages: value.messages.map(text => text.trim()), summary: value.summary.trim() }
 }
 
-/** Replace the complete response as one unit, retaining the player's message and earlier turns. */
+/** Replace the complete response as one unit, retaining every earlier turn. */
 export function replaceTextReply(
   target: ReplyTarget, replacement: { messages: string[]; summary: string }, id: () => string
 ): Conversation {
   return {
     ...target.conversation,
     messages: [...target.conversation.messages.slice(0, target.index + 1), ...replacement.messages.map(text => ({
-      id: id(), sender: 'contact' as const, text, date: target.sent.date, time: target.sent.time,
-      exReplyTo: target.sent.id
+      id: id(), sender: 'contact' as const, text, date: target.replies[0].date, time: target.replies[0].time,
+      exReplyTo: target.replyTo
     }))],
     summary: replacement.summary
   }
