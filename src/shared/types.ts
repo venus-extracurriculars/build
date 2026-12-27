@@ -1171,8 +1171,8 @@ export interface Conversation {
     blocked?: true
     summary?: string
   }
-  /** Summary before the last generated reply; retained while its mod is disabled. */
-  exTextBase?: { replyTo: string; summary: string | null; regenerable?: boolean }
+  /** Pre-reply summary and optional incoming writing direction; retained while its mod is disabled. */
+  exTextBase?: { replyTo: string; summary: string | null; regenerable?: boolean; incomingDirection?: string }
   charId: string
   /**
    * What mods keep with this conversation, keyed by the mod's id. Core never reads inside a slice and

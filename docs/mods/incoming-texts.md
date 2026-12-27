@@ -1,6 +1,6 @@
 # Incoming Texts
 
-By **sav** · Version **0.1.0**
+By **sav** · Version **0.2.0**
 
 Ask a character to initiate a Bunnyboard conversation by describing what she sends.
 Your direction goes to the configured AI as writing instructions; it is not posted
@@ -32,7 +32,8 @@ not a timer or a system that sends messages automatically in the background.
 ## Compatibility
 
 - Existing saves need no conversion. Generated messages and summaries use the usual
-  conversation storage; the direction itself is not stored as a chat message or save field.
+  conversation storage. With Text Regeneration enabled when generating, the original direction
+  is saved in the reply checkpoint so it can be reused after loading. It is never a chat message.
 - The direction is sent to the configured text model as part of its request. Summary
   exclusion is a prompt instruction, not a filter on model output.
 - Normal chat availability still applies: a scene, classes/work, blocking, and the
@@ -43,9 +44,11 @@ not a timer or a system that sends messages automatically in the background.
 - Photo Feature is optional. Incoming Texts keeps its prompt and delivery hooks;
   photos require that mod's own settings and working image backend. No image generator
   is bundled here.
-- In the combined package, Text Regeneration continues to work for normal replies.
-  Incoming texts cannot be regenerated. Start another incoming request instead.
-  Its existing invitation restrictions still apply to normal replies around a hangout invitation.
+- With Text Regeneration also enabled, **Regenerate whole reply** replaces the latest
+  completed text-only incoming exchange in this day/time slot, using its original direction.
+  Consecutive incoming exchanges remain separate. Older incoming texts without a saved
+  checkpoint, photo or attachment exchanges, messages carrying other mods' data, and late-night
+  or deferred messages cannot be regenerated. Existing invitation and scene restrictions apply.
 
 ## Implementation and review
 
@@ -56,13 +59,16 @@ the direction separately. Delivery, streaming, retry, summary handling, and mod
 hooks use the existing path. The hangout classifier receives no player message,
 and its player-initiated flag is ignored for incoming turns.
 
-No new dependencies, IPC endpoints, background jobs, or additional model calls
-are introduced. Photos retain their existing generation costs.
+No new dependencies, IPC endpoints or background jobs are introduced. Regeneration uses the
+configured texting model and the normal hangout classifier, just as normal reply regeneration
+does. Photos retain their existing generation costs.
 
 The standalone branch is based on `core`; the integration branch combines it
 with the package's `main`. The integration marks incoming bubbles with a distinct
 reply origin so Text Regeneration cannot absorb them into a previous reply,
-including after loading a save or enabling regeneration later.
+including after loading a save or enabling regeneration later. New incoming turns generated
+with regeneration on receive a unique origin and pre-turn summary plus their direction;
+turns generated with it off retain the legacy boundary and remain ineligible.
 
 Review checks: normal send and incoming send; empty direction; off switch;
 disabled/blocked/busy threads; new and standing invitations; failure/retry and

@@ -7,7 +7,7 @@ const mod: ModDef = {
   id: INCOMING_TEXTS,
   name: 'Incoming Texts',
   author: 'sav',
-  version: '0.1.0',
+  version: '0.2.0',
   game: '0.9.2',
   scope: 'anytime',
   defaultOn: true,

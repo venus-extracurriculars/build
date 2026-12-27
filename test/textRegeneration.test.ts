@@ -80,6 +80,21 @@ describe('whole reply rules', () => {
     expect(textRegenerationTarget('a')).toBeNull()
     expect(read().exTextBase?.summary).toBe('Prior summary')
   })
+  it('protects legacy incoming texts, photo/mod data, invitations, and messages outside the current slot', () => {
+    const incoming = (): Conversation => ({ charId: 'a', unread: 1, summary: 'After',
+      exTextBase: { replyTo: 'incoming-texts:turn', summary: 'Before', incomingDirection: 'Say hello' },
+      messages: [{ id: 'in', sender: 'contact', text: 'Hello', date: 7, time: 0, exReplyTo: 'incoming-texts:turn' }] })
+    expect(latestTextReply(incoming(), 7, 0)?.sent).toBeNull()
+    const legacy = incoming(); delete legacy.exTextBase
+    expect(latestTextReply(legacy, 7, 0)).toBeNull()
+    for (const patch of [{ invite: true as const }, { error: true }, { late: true as const },
+      { afterNight: true as const }, { date: 6 }, { ex: { 'photo-feature': { v: '1', data: {} } } },
+      { photo: { tier: 'everyday', file: 'photo.png' } }, { sender: 'system' as const }]) {
+      const conversation = incoming()
+      Object.assign(conversation.messages[0], patch)
+      expect(latestTextReply(conversation, 7, 0)).toBeNull()
+    }
+  })
 })
 
 function api(complete = vi.fn(async (_request: StructuredRequest): Promise<Result<TextingResponse>> => ({ ok: true, data: answer }))) {
@@ -88,14 +103,21 @@ function api(complete = vi.fn(async (_request: StructuredRequest): Promise<Resul
   stubApi({ llm: { completeTexting: complete, classifyHangout: classify }, saves: { autosave: save } })
   return { complete, classify, save }
 }
-describe('regeneration transaction', () => {
+describe.each([false, true])('regeneration transaction (incoming: %s)', incoming => {
+  beforeEach(() => {
+    if (!incoming) return
+    const conversation = thread()
+    conversation.exTextBase = { replyTo: 'incoming-texts:turn', summary: 'Prior summary', incomingDirection: 'Ask about dinner' }
+    for (const message of conversation.messages.slice(2)) message.exReplyTo = 'incoming-texts:turn'
+    useGameStore.setState(s => ({ bunnyboard: { ...s.bunnyboard, conversations: { a: conversation } } }))
+  })
   it('uses the current native lorebook alongside Story Memory when rebuilding a reply', async () => {
     useGameStore.setState({ playthroughId: '123' })
     const record = emptyLorebook()
     record.custom.push({ id: 'custom1', keys: ['Moon Club'], text: 'Moon Club meets on the library roof.' })
     useLorebookStore.setState({ record, book: effectiveLorebook(record) })
     useModsStore.setState({ switches: { on: { 'story-memory': true, 'text-regeneration': true }, options: {} } })
-    const conversation = thread()
+    const conversation = read()
     conversation.messages[1].text = 'What happened at Moon Club?'
     useGameStore.setState(s => ({ bunnyboard: { ...s.bunnyboard, conversations: { a: conversation } } }))
     const { complete } = api()
@@ -140,6 +162,13 @@ describe('regeneration transaction', () => {
     await expect(regenerateTextReply('a', persistRegeneratedConversation)).rejects.toThrow('block')
     expect(read()).toBe(original); expect(save).not.toHaveBeenCalled()
   })
+  it('rejects an incoming replacement requesting a photo before saving or dispatching effects', async () => {
+    if (!incoming) return
+    const { complete, save } = api(), original = read()
+    complete.mockResolvedValueOnce({ ok: true, data: { ...answer, sendPhoto: true } })
+    await expect(regenerateTextReply('a', persistRegeneratedConversation)).rejects.toThrow('photo')
+    expect(read()).toBe(original); expect(save).not.toHaveBeenCalled()
+  })
   it('does not publish a replacement when the save fails', async () => {
     api(); const original = read()
     stubApi({ llm: { completeTexting: async () => ({ ok: true, data: answer }),
@@ -151,7 +180,10 @@ describe('regeneration transaction', () => {
   it('discards late results after a reload or changed conversation', async () => {
     for (const change of [() => useGameStore.setState(s => ({ loads: s.loads + 1 })),
       () => useGameStore.getState().setConversationSummary('a', 'Changed')]) {
-      seed(); const { complete, save } = api()
+      const original = structuredClone(read())
+      seed()
+      useGameStore.setState(s => ({ bunnyboard: { ...s.bunnyboard, conversations: { a: original } } }))
+      const { complete, save } = api()
       let finish!: (value: Result<TextingResponse>) => void
       complete.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
       const pending = regenerateTextReply('a', persistRegeneratedConversation)
@@ -160,5 +192,17 @@ describe('regeneration transaction', () => {
       expect(save).not.toHaveBeenCalled()
       expect(read().messages).toHaveLength(7)
     }
+  })
+  it('discards an incoming replacement if Incoming Texts switches off while the model is running', async () => {
+    if (!incoming) return
+    const { complete, save } = api(), original = read()
+    let finish!: (value: Result<TextingResponse>) => void
+    complete.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = regenerateTextReply('a', persistRegeneratedConversation)
+    useModsStore.setState({ switches: { on: { 'incoming-texts': false }, options: {} } })
+    finish({ ok: true, data: answer })
+    await expect(pending).rejects.toThrow('changed')
+    expect(read()).toBe(original); expect(save).not.toHaveBeenCalled()
+    expect(textRegenerationTarget('a')).toBeNull()
   })
 })

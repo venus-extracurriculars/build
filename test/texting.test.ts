@@ -1411,7 +1411,8 @@ describe('incoming text turns', () => {
     await turn
     const saved = useGameStore.getState().bunnyboard.conversations.a
     expect(saved.messages.map(m => [m.sender, m.text])).toEqual([['contact', 'Sorry about yesterday.']])
-    expect(JSON.stringify(saved)).not.toContain(direction)
+    expect(saved.messages.some(message => message.text.includes(direction))).toBe(false)
+    expect(saved.exTextBase?.incomingDirection).toBe(direction)
     expect(saved.summary).toBe('She apologized.')
     expect(complete).toHaveBeenCalledTimes(1)
     expect(classify).toHaveBeenCalledTimes(1)
@@ -1443,11 +1444,12 @@ describe('incoming text turns', () => {
     expect(useBunnyboardStore.getState().armedHangout).toBeNull()
   })
 
-  it('does not save a direction or leave a failed turn after cancellation', async () => {
+  it('does not leave a regenerable checkpoint or failed turn after cancellation', async () => {
     const { complete } = setup()
     complete.mockResolvedValue({ ok: false, error: { code: 'CANCELLED', message: 'cancelled' } })
     await sendIncomingMessage('a', 'Sarah says hello')
     expect(useGameStore.getState().bunnyboard.conversations.a.messages).toEqual([])
+    expect(useGameStore.getState().bunnyboard.conversations.a.exTextBase?.regenerable).toBe(false)
     expect(useBunnyboardStore.getState().failedCharIds).not.toContain('a')
     expect(useBunnyboardStore.getState().busyCharIds).not.toContain('a')
   })
